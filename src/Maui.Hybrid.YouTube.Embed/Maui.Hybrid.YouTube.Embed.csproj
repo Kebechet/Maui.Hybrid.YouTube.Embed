@@ -30,7 +30,7 @@
 		<PackageIcon>icon.png</PackageIcon>
 		<PackageTags>maui;hybrid;blazor;blazorwebview;hybridwebview;youtube;embed;iframe;ios;wkwebview;error153</PackageTags>
 		<Version>1.0.1</Version>
-		<PackageReleaseNotes>Shiny.Net.HttpServer 3.2.0. After iOS reclaims the loopback socket of a suspended app, the server is replaced instead of restarted, so Shiny no longer logs that planned restart as a listener fault (https://github.com/shinyorg/httpserver/pull/1).</PackageReleaseNotes>
+		<PackageReleaseNotes>Shiny.Net.HttpServer 3.2.0. After iOS reclaims the loopback socket of a suspended app, the server is replaced instead of restarted, so Shiny no longer logs that planned restart as a listener fault (https://github.com/shinyorg/httpserver/pull/1). An app that references Shiny.Net.HttpServer itself needs 3.2.0 or later.</PackageReleaseNotes>
 		<PublishRepositoryUrl>true</PublishRepositoryUrl>
 		<IncludeSymbols>true</IncludeSymbols>
 		<SymbolPackageFormat>snupkg</SymbolPackageFormat>
