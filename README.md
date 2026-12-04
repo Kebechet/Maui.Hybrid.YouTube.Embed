@@ -115,7 +115,8 @@ dotnet add package Kebechet.Maui.Hybrid.YouTube.Embed
 ⚠️ Requires .NET 10. An app that targets iOS or Mac Catalyst also needs `Microsoft.Extensions.*` **10.0.10 or
 later**, the floor of [Shiny.Net.HttpServer](https://www.nuget.org/packages/Shiny.Net.HttpServer). An app that pins an
 older version (with central package management, say) gets `NU1605: Detected package downgrade` and has to raise those
-pins.
+pins. On .NET 11, Shiny's own .NET 11 build raises the floor of `Microsoft.Extensions.DependencyInjection` to
+**11.0.0**. An app that references Shiny.Net.HttpServer itself needs **3.2.0 or later**.
 
 ## Usage
 

@@ -1,4 +1,9 @@
 using System.Net;
+using System.Net.Sockets;
+using System.Reflection;
+using Microsoft.Extensions.Logging;
+using NSubstitute;
+using Shiny.Net.HttpServer;
 using Shouldly;
 using Xunit;
 
@@ -210,6 +215,63 @@ public sealed class LocalServerYouTubeEmbedUrlProviderTests : IAsyncDisposable
 	}
 
 	[Fact]
+	public async Task GetEmbedUrlAsync_ListenerNoLongerAccepting_RestartsWithoutReportingListenerFault()
+	{
+		// Arrange
+		var logger = Substitute.For<ILogger>();
+		logger.IsEnabled(Arg.Any<LogLevel>()).Returns(true);
+		var loggerFactory = Substitute.For<ILoggerFactory>();
+		loggerFactory.CreateLogger(Arg.Any<string>()).Returns(logger);
+		await using var localServerYouTubeEmbedUrlProvider = new LocalServerYouTubeEmbedUrlProvider(loggerFactory);
+		await localServerYouTubeEmbedUrlProvider.GetEmbedUrlAsync(VideoId, cancellationToken: _cancellationToken);
+
+		var firstHttpServer = GetHttpServer(localServerYouTubeEmbedUrlProvider);
+		var firstAcceptLoops = GetShinyMember<FieldInfo>("acceptLoops").GetValue(firstHttpServer);
+		// The listener check probes the pinned port, so a port nothing listens on stands in for a socket iOS reclaimed.
+		var pinnedPort = GetFreePort();
+		firstHttpServer.Options.Port = pinnedPort;
+
+		// Act
+		var embedUrl = await localServerYouTubeEmbedUrlProvider.GetEmbedUrlAsync(VideoId, cancellationToken: _cancellationToken);
+		// Shiny's check for the first server's accept loops, run late, as it does when its continuation is queued instead
+		// of inlined: https://github.com/shinyorg/httpserver/pull/1
+		GetShinyMember<MethodInfo>("OnListeningEnded").Invoke(firstHttpServer, [firstAcceptLoops]);
+
+		// Assert
+		logger.ReceivedCalls()
+			.Where(x => x.GetMethodInfo().Name == nameof(ILogger.Log))
+			.Select(x => (LogLevel) x.GetArguments().First()!)
+			.ShouldNotContain(LogLevel.Error);
+		new Uri(embedUrl).Port.ShouldBe(pinnedPort);
+		using var response = await _httpClient.GetAsync(embedUrl, _cancellationToken);
+		response.StatusCode.ShouldBe(HttpStatusCode.OK);
+	}
+
+	[Fact]
+	public async Task GetEmbedUrlAsync_ListenerNoLongerAcceptingAndPortTaken_ServesFromAnotherPort()
+	{
+		// Linux lets a second socket bind a port whose holder is not listening (.NET sets SO_REUSEADDR there), so the
+		// port is not taken at all.
+		Assert.SkipUnless(OperatingSystem.IsWindows(), "Only Windows refuses to bind a port another socket has bound.");
+
+		// Arrange
+		await _localServerYouTubeEmbedUrlProvider.GetEmbedUrlAsync(VideoId, cancellationToken: _cancellationToken);
+		// Bound but not listening: the listener check finds nobody accepting, and the new server cannot bind the port.
+		using var portHolder = new Socket(AddressFamily.InterNetwork, SocketType.Stream, ProtocolType.Tcp);
+		portHolder.Bind(new IPEndPoint(IPAddress.Loopback, 0));
+		var takenPort = ((IPEndPoint) portHolder.LocalEndPoint!).Port;
+		GetHttpServer(_localServerYouTubeEmbedUrlProvider).Options.Port = takenPort;
+
+		// Act
+		var embedUrl = await _localServerYouTubeEmbedUrlProvider.GetEmbedUrlAsync(VideoId, cancellationToken: _cancellationToken);
+
+		// Assert
+		new Uri(embedUrl).Port.ShouldNotBe(takenPort);
+		using var response = await _httpClient.GetAsync(embedUrl, _cancellationToken);
+		response.StatusCode.ShouldBe(HttpStatusCode.OK);
+	}
+
+	[Fact]
 	public async Task DisposeAsync_AfterServing_StopsListening()
 	{
 		// Arrange
@@ -220,5 +282,60 @@ public sealed class LocalServerYouTubeEmbedUrlProviderTests : IAsyncDisposable
 
 		// Assert
 		await Should.ThrowAsync<HttpRequestException>(() => _httpClient.GetAsync(embedUrl, _cancellationToken));
+	}
+
+	[Fact]
+	public async Task DisposeAsync_WhileServerIsReplaced_StopsTheReplacement()
+	{
+		// Arrange
+		await _localServerYouTubeEmbedUrlProvider.GetEmbedUrlAsync(VideoId, cancellationToken: _cancellationToken);
+		GetHttpServer(_localServerYouTubeEmbedUrlProvider).Options.Port = GetFreePort();
+		// Returns while its listener check still holds the start lock: Windows takes about a second to refuse a connect.
+		var getEmbedUrlTask = _localServerYouTubeEmbedUrlProvider.GetEmbedUrlAsync(VideoId, cancellationToken: _cancellationToken);
+
+		// Act
+		await _localServerYouTubeEmbedUrlProvider.DisposeAsync();
+
+		// Assert
+		var embedUrl = await getEmbedUrlTask;
+		await Should.ThrowAsync<HttpRequestException>(() => _httpClient.GetAsync(embedUrl, _cancellationToken));
+	}
+
+	[Fact]
+	public async Task GetEmbedUrlAsync_AfterDispose_ThrowsObjectDisposedException()
+	{
+		// Arrange
+		await _localServerYouTubeEmbedUrlProvider.GetEmbedUrlAsync(VideoId, cancellationToken: _cancellationToken);
+		await _localServerYouTubeEmbedUrlProvider.DisposeAsync();
+
+		// Act & Assert
+		await Should.ThrowAsync<ObjectDisposedException>(() => _localServerYouTubeEmbedUrlProvider.GetEmbedUrlAsync(VideoId, cancellationToken: _cancellationToken).AsTask());
+	}
+
+	private static HttpServer GetHttpServer(LocalServerYouTubeEmbedUrlProvider localServerYouTubeEmbedUrlProvider)
+	{
+		var httpServerField = typeof(LocalServerYouTubeEmbedUrlProvider).GetField("_httpServer", BindingFlags.Instance | BindingFlags.NonPublic);
+		httpServerField.ShouldNotBeNull();
+		return (HttpServer) httpServerField.GetValue(localServerYouTubeEmbedUrlProvider)!;
+	}
+
+	/// <summary>
+	/// A private member of Shiny's <see cref="HttpServer"/>. A Shiny upgrade that renames it fails here, by name.
+	/// </summary>
+	private static TMemberInfo GetShinyMember<TMemberInfo>(string name) where TMemberInfo : MemberInfo
+	{
+		var memberInfo = typeof(HttpServer)
+			.GetMember(name, BindingFlags.Instance | BindingFlags.NonPublic)
+			.OfType<TMemberInfo>()
+			.SingleOrDefault();
+		memberInfo.ShouldNotBeNull($"Shiny's {nameof(HttpServer)} has no private {name} any more");
+		return memberInfo;
+	}
+
+	private static int GetFreePort()
+	{
+		using var socket = new Socket(AddressFamily.InterNetwork, SocketType.Stream, ProtocolType.Tcp);
+		socket.Bind(new IPEndPoint(IPAddress.Loopback, 0));
+		return ((IPEndPoint) socket.LocalEndPoint!).Port;
 	}
 }

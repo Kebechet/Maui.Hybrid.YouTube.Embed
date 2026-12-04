@@ -27,7 +27,7 @@
 	     Keep Shiny.Net.HttpServer at the package's version. -->
 	<ItemGroup>
 		<Compile Include="..\..\src\Maui.Hybrid.YouTube.Embed\LocalServerYouTubeEmbedUrlProvider.cs" Link="LocalServerYouTubeEmbedUrlProvider.cs" />
-		<PackageReference Include="Shiny.Net.HttpServer" Version="2.2.1" />
+		<PackageReference Include="Shiny.Net.HttpServer" Version="3.2.0" />
 	</ItemGroup>
 
 </Project>
