@@ -50,7 +50,7 @@
 	</ItemGroup>
 
 	<ItemGroup Condition="'$(ServesLocalEmbedPage)' == 'true'">
-		<PackageReference Include="Shiny.Net.HttpServer" Version="2.2.1" />
+		<PackageReference Include="Shiny.Net.HttpServer" Version="3.2.0" />
 	</ItemGroup>
 
 	<ItemGroup Condition="'$(ServesLocalEmbedPage)' != 'true'">
