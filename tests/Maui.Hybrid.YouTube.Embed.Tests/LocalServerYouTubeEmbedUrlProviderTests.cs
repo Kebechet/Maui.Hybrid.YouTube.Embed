@@ -228,7 +228,8 @@ public sealed class LocalServerYouTubeEmbedUrlProviderTests : IAsyncDisposable
 		var firstHttpServer = GetHttpServer(localServerYouTubeEmbedUrlProvider);
 		var firstAcceptLoops = GetShinyMember<FieldInfo>("acceptLoops").GetValue(firstHttpServer);
 		// The listener check probes the pinned port, so a port nothing listens on stands in for a socket iOS reclaimed.
-		firstHttpServer.Options.Port = GetFreePort();
+		var pinnedPort = GetFreePort();
+		firstHttpServer.Options.Port = pinnedPort;
 
 		// Act
 		var embedUrl = await localServerYouTubeEmbedUrlProvider.GetEmbedUrlAsync(VideoId, cancellationToken: _cancellationToken);
@@ -241,6 +242,7 @@ public sealed class LocalServerYouTubeEmbedUrlProviderTests : IAsyncDisposable
 			.Where(x => x.GetMethodInfo().Name == nameof(ILogger.Log))
 			.Select(x => (LogLevel) x.GetArguments().First()!)
 			.ShouldNotContain(LogLevel.Error);
+		new Uri(embedUrl).Port.ShouldBe(pinnedPort);
 		using var response = await _httpClient.GetAsync(embedUrl, _cancellationToken);
 		response.StatusCode.ShouldBe(HttpStatusCode.OK);
 	}
@@ -248,6 +250,10 @@ public sealed class LocalServerYouTubeEmbedUrlProviderTests : IAsyncDisposable
 	[Fact]
 	public async Task GetEmbedUrlAsync_ListenerNoLongerAcceptingAndPortTaken_ServesFromAnotherPort()
 	{
+		// Linux lets a second socket bind a port whose holder is not listening (.NET sets SO_REUSEADDR there), so the
+		// port is not taken at all.
+		Assert.SkipUnless(OperatingSystem.IsWindows(), "Only Windows refuses to bind a port another socket has bound.");
+
 		// Arrange
 		await _localServerYouTubeEmbedUrlProvider.GetEmbedUrlAsync(VideoId, cancellationToken: _cancellationToken);
 		// Bound but not listening: the listener check finds nobody accepting, and the new server cannot bind the port.
@@ -276,6 +282,34 @@ public sealed class LocalServerYouTubeEmbedUrlProviderTests : IAsyncDisposable
 
 		// Assert
 		await Should.ThrowAsync<HttpRequestException>(() => _httpClient.GetAsync(embedUrl, _cancellationToken));
+	}
+
+	[Fact]
+	public async Task DisposeAsync_WhileServerIsReplaced_StopsTheReplacement()
+	{
+		// Arrange
+		await _localServerYouTubeEmbedUrlProvider.GetEmbedUrlAsync(VideoId, cancellationToken: _cancellationToken);
+		GetHttpServer(_localServerYouTubeEmbedUrlProvider).Options.Port = GetFreePort();
+		// Returns while its listener check still holds the start lock: Windows takes about a second to refuse a connect.
+		var getEmbedUrlTask = _localServerYouTubeEmbedUrlProvider.GetEmbedUrlAsync(VideoId, cancellationToken: _cancellationToken);
+
+		// Act
+		await _localServerYouTubeEmbedUrlProvider.DisposeAsync();
+
+		// Assert
+		var embedUrl = await getEmbedUrlTask;
+		await Should.ThrowAsync<HttpRequestException>(() => _httpClient.GetAsync(embedUrl, _cancellationToken));
+	}
+
+	[Fact]
+	public async Task GetEmbedUrlAsync_AfterDispose_ThrowsObjectDisposedException()
+	{
+		// Arrange
+		await _localServerYouTubeEmbedUrlProvider.GetEmbedUrlAsync(VideoId, cancellationToken: _cancellationToken);
+		await _localServerYouTubeEmbedUrlProvider.DisposeAsync();
+
+		// Act & Assert
+		await Should.ThrowAsync<ObjectDisposedException>(() => _localServerYouTubeEmbedUrlProvider.GetEmbedUrlAsync(VideoId, cancellationToken: _cancellationToken).AsTask());
 	}
 
 	private static HttpServer GetHttpServer(LocalServerYouTubeEmbedUrlProvider localServerYouTubeEmbedUrlProvider)

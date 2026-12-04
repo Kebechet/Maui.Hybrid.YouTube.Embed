@@ -56,10 +56,22 @@ internal sealed class LocalServerYouTubeEmbedUrlProvider : IYouTubeEmbedUrlProvi
 		return YouTubePlayback.IsYouTubeEmbedUrl(url) || IsEmbedPageUrl(url);
 	}
 
+	/// <remarks>
+	/// Under the start lock, so a server that a running <see cref="EnsureAcceptingAsync"/> puts in place is the one
+	/// disposed, not left listening. The lock itself is not disposed: a caller can still be waiting on it, and it never
+	/// handed out a wait handle, so there is nothing to free. A caller that gets it afterwards finds the server disposed.
+	/// </remarks>
 	public async ValueTask DisposeAsync()
 	{
-		await _httpServer.DisposeAsync();
-		_startLock.Dispose();
+		await _startLock.WaitAsync();
+		try
+		{
+			await _httpServer.DisposeAsync();
+		}
+		finally
+		{
+			_startLock.Release();
+		}
 	}
 
 	/// <summary>
@@ -86,8 +98,17 @@ internal sealed class LocalServerYouTubeEmbedUrlProvider : IYouTubeEmbedUrlProvi
 				// skips it. Go back to StopAsync + StartAsync once the package is on a Shiny release with the fix from
 				// https://github.com/shinyorg/httpserver/pull/1
 				var port = _httpServer.Options.Port;
-				await _httpServer.DisposeAsync();
-				_httpServer = CreateHttpServer(port);
+				try
+				{
+					// Stopped first only for the token: the stop waits for requests still in flight, and disposing
+					// takes no token to cut that wait short.
+					await _httpServer.StopAsync(cancellationToken);
+				}
+				finally
+				{
+					await _httpServer.DisposeAsync();
+					_httpServer = CreateHttpServer(port);
+				}
 			}
 
 			await StartAsync(cancellationToken);
