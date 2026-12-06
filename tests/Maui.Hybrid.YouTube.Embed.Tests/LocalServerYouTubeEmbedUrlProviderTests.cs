@@ -225,17 +225,17 @@ public sealed class LocalServerYouTubeEmbedUrlProviderTests : IAsyncDisposable
 		await using var localServerYouTubeEmbedUrlProvider = new LocalServerYouTubeEmbedUrlProvider(loggerFactory);
 		await localServerYouTubeEmbedUrlProvider.GetEmbedUrlAsync(VideoId, cancellationToken: _cancellationToken);
 
-		var firstHttpServer = GetHttpServer(localServerYouTubeEmbedUrlProvider);
-		var firstAcceptLoops = GetShinyMember<FieldInfo>("acceptLoops").GetValue(firstHttpServer);
+		var httpServer = GetHttpServer(localServerYouTubeEmbedUrlProvider);
+		var firstAcceptLoops = GetShinyMember<FieldInfo>("acceptLoops").GetValue(httpServer);
 		// The listener check probes the pinned port, so a port nothing listens on stands in for a socket iOS reclaimed.
 		var pinnedPort = GetFreePort();
-		firstHttpServer.Options.Port = pinnedPort;
+		httpServer.Options.Port = pinnedPort;
 
 		// Act
 		var embedUrl = await localServerYouTubeEmbedUrlProvider.GetEmbedUrlAsync(VideoId, cancellationToken: _cancellationToken);
-		// Shiny's check for the first server's accept loops, run late, as it does when its continuation is queued instead
-		// of inlined: https://github.com/shinyorg/httpserver/pull/1
-		GetShinyMember<MethodInfo>("OnListeningEnded").Invoke(firstHttpServer, [firstAcceptLoops]);
+		// Shiny's check for the accept loops of before the restart, run late, as it does when its continuation is queued
+		// instead of inlined. Shiny before 3.2.1 reports them as a fault: https://github.com/shinyorg/httpserver/pull/1
+		GetShinyMember<MethodInfo>("OnListeningEnded").Invoke(httpServer, [firstAcceptLoops]);
 
 		// Assert
 		logger.ReceivedCalls()
@@ -256,7 +256,7 @@ public sealed class LocalServerYouTubeEmbedUrlProviderTests : IAsyncDisposable
 
 		// Arrange
 		await _localServerYouTubeEmbedUrlProvider.GetEmbedUrlAsync(VideoId, cancellationToken: _cancellationToken);
-		// Bound but not listening: the listener check finds nobody accepting, and the new server cannot bind the port.
+		// Bound but not listening: the listener check finds nobody accepting, and the restart cannot bind the port.
 		using var portHolder = new Socket(AddressFamily.InterNetwork, SocketType.Stream, ProtocolType.Tcp);
 		portHolder.Bind(new IPEndPoint(IPAddress.Loopback, 0));
 		var takenPort = ((IPEndPoint) portHolder.LocalEndPoint!).Port;
@@ -285,7 +285,7 @@ public sealed class LocalServerYouTubeEmbedUrlProviderTests : IAsyncDisposable
 	}
 
 	[Fact]
-	public async Task DisposeAsync_WhileServerIsReplaced_StopsTheReplacement()
+	public async Task DisposeAsync_WhileServerRestarts_StopsListening()
 	{
 		// Arrange
 		await _localServerYouTubeEmbedUrlProvider.GetEmbedUrlAsync(VideoId, cancellationToken: _cancellationToken);
