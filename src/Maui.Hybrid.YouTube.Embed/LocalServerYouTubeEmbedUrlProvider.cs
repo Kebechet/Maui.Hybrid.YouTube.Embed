@@ -28,9 +28,8 @@ internal sealed class LocalServerYouTubeEmbedUrlProvider : IYouTubeEmbedUrlProvi
 	/// </summary>
 	private static readonly TimeSpan _acceptCheckTimeout = TimeSpan.FromSeconds(1);
 
-	private readonly ILoggerFactory? _loggerFactory;
+	private readonly HttpServer _httpServer;
 	private readonly SemaphoreSlim _startLock = new(1, 1);
-	private HttpServer _httpServer;
 
 	/// <summary>
 	/// Random per process and the first segment of every path, so the page answers only URLs this provider handed out -
@@ -40,8 +39,26 @@ internal sealed class LocalServerYouTubeEmbedUrlProvider : IYouTubeEmbedUrlProvi
 
 	public LocalServerYouTubeEmbedUrlProvider(ILoggerFactory? loggerFactory = null)
 	{
-		_loggerFactory = loggerFactory;
-		_httpServer = CreateHttpServer(port: 0);
+		var httpServerOptions = new HttpServerOptions
+		{
+			Address = IPAddress.Loopback,
+			Port = 0,
+			ServerHeader = null,
+		};
+		_httpServer = new HttpServer(httpServerOptions, loggerFactory: loggerFactory);
+
+		// A web page that points a host name of its own at 127.0.0.1 (DNS rebinding) sends that name, not this one. Only
+		// the address the URLs are built from is admitted; Shiny's defaults would also admit localhost and any IP address.
+		var hostFilteringOptions = new HostFilteringOptions
+		{
+			AllowLoopbackHosts = false,
+			AllowIpAddressHosts = false,
+			AllowEmptyHosts = false,
+			AllowedHosts = { IPAddress.Loopback.ToString() },
+		};
+		_httpServer.Use(new HostFilteringMiddleware(hostFilteringOptions, loggerFactory?.CreateLogger<HostFilteringMiddleware>()));
+
+		_httpServer.MapGet($"/{_pathToken}/{{{VideoIdRouteKey}}}", ServeEmbedPageAsync);
 	}
 
 	public async ValueTask<string> GetEmbedUrlAsync(string videoId, TimeSpan? start = null, TimeSpan? end = null, CancellationToken cancellationToken = default)
@@ -57,9 +74,9 @@ internal sealed class LocalServerYouTubeEmbedUrlProvider : IYouTubeEmbedUrlProvi
 	}
 
 	/// <remarks>
-	/// Under the start lock, so a server that a running <see cref="EnsureAcceptingAsync"/> puts in place is the one
-	/// disposed, not left listening. The lock itself is not disposed: a caller can still be waiting on it, and it never
-	/// handed out a wait handle, so there is nothing to free. A caller that gets it afterwards finds the server disposed.
+	/// Under the start lock, so a running <see cref="EnsureAcceptingAsync"/> finishes its restart first. The lock itself
+	/// is not disposed: a caller can still be waiting on it, and it never handed out a wait handle, so there is nothing to
+	/// free. A caller that gets it afterwards finds the server disposed.
 	/// </remarks>
 	public async ValueTask DisposeAsync()
 	{
@@ -77,8 +94,7 @@ internal sealed class LocalServerYouTubeEmbedUrlProvider : IYouTubeEmbedUrlProvi
 	/// <summary>
 	/// Makes sure the server accepts connections and returns its port. The first call starts it. A later call checks
 	/// that the listener still accepts: iOS may reclaim a suspended app's listening socket
-	/// (https://developer.apple.com/library/archive/technotes/tn2277/_index.html), and then a new server takes its place
-	/// on the same port.
+	/// (https://developer.apple.com/library/archive/technotes/tn2277/_index.html), and then the server is restarted.
 	/// </summary>
 	private async ValueTask<int> EnsureAcceptingAsync(CancellationToken cancellationToken)
 	{
@@ -92,25 +108,9 @@ internal sealed class LocalServerYouTubeEmbedUrlProvider : IYouTubeEmbedUrlProvi
 				{
 					return _httpServer.Options.Port;
 				}
-
-				// Replaced, not stopped and started again. Shiny checks a server's accept loops once they end, and when
-				// that check runs after the restart it reports the planned stop as a listener fault; a disposed server
-				// skips it. Go back to StopAsync + StartAsync once the package is on a Shiny release with the fix from
-				// https://github.com/shinyorg/httpserver/pull/1
-				var port = _httpServer.Options.Port;
-				try
-				{
-					// Stopped first only for the token: the stop waits for requests still in flight, and disposing
-					// takes no token to cut that wait short.
-					await _httpServer.StopAsync(cancellationToken);
-				}
-				finally
-				{
-					await _httpServer.DisposeAsync();
-					_httpServer = CreateHttpServer(port);
-				}
 			}
 
+			await _httpServer.StopAsync(cancellationToken);
 			await StartAsync(cancellationToken);
 			return _httpServer.Options.Port;
 		}
@@ -118,31 +118,6 @@ internal sealed class LocalServerYouTubeEmbedUrlProvider : IYouTubeEmbedUrlProvi
 		{
 			_startLock.Release();
 		}
-	}
-
-	private HttpServer CreateHttpServer(int port)
-	{
-		var httpServerOptions = new HttpServerOptions
-		{
-			Address = IPAddress.Loopback,
-			Port = port,
-			ServerHeader = null,
-		};
-		var httpServer = new HttpServer(httpServerOptions, loggerFactory: _loggerFactory);
-
-		// A web page that points a host name of its own at 127.0.0.1 (DNS rebinding) sends that name, not this one. Only
-		// the address the URLs are built from is admitted; Shiny's defaults would also admit localhost and any IP address.
-		var hostFilteringOptions = new HostFilteringOptions
-		{
-			AllowLoopbackHosts = false,
-			AllowIpAddressHosts = false,
-			AllowEmptyHosts = false,
-			AllowedHosts = { IPAddress.Loopback.ToString() },
-		};
-		httpServer.Use(new HostFilteringMiddleware(hostFilteringOptions, _loggerFactory?.CreateLogger<HostFilteringMiddleware>()));
-
-		httpServer.MapGet($"/{_pathToken}/{{{VideoIdRouteKey}}}", ServeEmbedPageAsync);
-		return httpServer;
 	}
 
 	private async Task StartAsync(CancellationToken cancellationToken)

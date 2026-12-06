@@ -29,8 +29,8 @@
 		<GeneratePackageOnBuild>True</GeneratePackageOnBuild>
 		<PackageIcon>icon.png</PackageIcon>
 		<PackageTags>maui;hybrid;blazor;blazorwebview;hybridwebview;youtube;embed;iframe;ios;wkwebview;error153</PackageTags>
-		<Version>1.0.1</Version>
-		<PackageReleaseNotes>Shiny.Net.HttpServer 3.2.0. After iOS reclaims the loopback socket of a suspended app, the server is replaced instead of restarted, so Shiny no longer logs that planned restart as a listener fault (https://github.com/shinyorg/httpserver/pull/1). An app that references Shiny.Net.HttpServer itself needs 3.2.0 or later.</PackageReleaseNotes>
+		<Version>1.0.2</Version>
+		<PackageReleaseNotes>Shiny.Net.HttpServer 3.2.1, which no longer logs a planned restart as a listener fault (https://github.com/shinyorg/httpserver/pull/1). The 1.0.1 workaround for it is gone: after iOS reclaims the loopback socket of a suspended app, the server is restarted again instead of replaced. An app that references Shiny.Net.HttpServer itself needs 3.2.1 or later.</PackageReleaseNotes>
 		<PublishRepositoryUrl>true</PublishRepositoryUrl>
 		<IncludeSymbols>true</IncludeSymbols>
 		<SymbolPackageFormat>snupkg</SymbolPackageFormat>
@@ -50,7 +50,7 @@
 	</ItemGroup>
 
 	<ItemGroup Condition="'$(ServesLocalEmbedPage)' == 'true'">
-		<PackageReference Include="Shiny.Net.HttpServer" Version="3.2.0" />
+		<PackageReference Include="Shiny.Net.HttpServer" Version="3.2.1" />
 	</ItemGroup>
 
 	<ItemGroup Condition="'$(ServesLocalEmbedPage)' != 'true'">
